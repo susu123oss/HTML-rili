@@ -3021,10 +3021,20 @@ function injectServerCss() {
       box-shadow: 0 4px 12px rgba(37, 99, 235, 0.08) !important;
     }
     html[data-theme="light"] .calendar-day.other-month {
-      background-color: #fafbfc !important;
-      border-color: #f1f5f9 !important;
-      color: #94a3b8 !important;
-      opacity: 0.55 !important;
+      background-color: #f4f7fb !important;
+      border: 1px dashed #dbe3ef !important;
+      color: #64748b !important;
+      opacity: 1 !important;
+    }
+    html[data-theme="light"] .calendar-day.other-month .day-number-text {
+      color: #64748b !important;
+      font-weight: 600 !important;
+    }
+    html[data-theme="light"] .calendar-day.other-month .day-memo-item {
+      opacity: 0.88;
+    }
+    html[data-theme="light"] .calendar-day.other-month .day-memo-item:hover {
+      opacity: 1;
     }
     html[data-theme="light"] .calendar-day.today {
       background: linear-gradient(180deg, #eff6ff 0%, #ffffff 100%) !important;
@@ -4110,9 +4120,18 @@ function injectServerCss() {
       background: rgba(59, 130, 246, 0.12);
     }
     html[data-theme="dark"] .calendar-day.other-month {
-      background-color: #060a12 !important;
-      opacity: 0.35 !important;
-      border-color: rgba(255, 255, 255, 0.02) !important;
+      background-color: #0b1322 !important;
+      opacity: 1 !important;
+      border: 1px dashed rgba(148, 163, 184, 0.16) !important;
+    }
+    html[data-theme="dark"] .calendar-day.other-month .day-number-text {
+      color: #64748b !important;
+    }
+    html[data-theme="dark"] .calendar-day.other-month .day-memo-item {
+      opacity: 0.86;
+    }
+    html[data-theme="dark"] .calendar-day.other-month .day-memo-item:hover {
+      opacity: 1;
     }
     html[data-theme="dark"] .calendar-day.today {
       background: rgba(37, 99, 235, 0.16) !important;
@@ -6230,45 +6249,59 @@ function isMonthInRange(targetMonth, startMonth, monthsCount) {
 }
 
 let prefetchAdjacentTimer = null;
-function schedulePrefetchAdjacentMonths() {
+function schedulePrefetchAdjacentMonths({ immediate = false, force = false } = {}) {
   if (prefetchAdjacentTimer) clearTimeout(prefetchAdjacentTimer);
+  if (immediate) {
+    prefetchAdjacentTimer = null;
+    void prefetchAdjacentMonths({ force });
+    return;
+  }
   prefetchAdjacentTimer = setTimeout(() => {
     prefetchAdjacentTimer = null;
-    prefetchAdjacentMonths();
-  }, 350);
+    void prefetchAdjacentMonths({ force });
+  }, 120);
 }
 
-async function prefetchAdjacentMonths() {
+async function prefetchAdjacentMonths({ force = false } = {}) {
   if (!state.token || document.hidden || state.activeView !== 'calendar') return;
-  const current = new Date(state.currentDate);
-  const targetDates = [
-    new Date(current.getFullYear(), current.getMonth() - 1, 1),
-    new Date(current.getFullYear(), current.getMonth() + 1, 1)
-  ];
+  const sessionVersion = state.sessionVersion;
+  const monthsList = visibleMonths();
+  const firstMonth = monthsList[0] || new Date(state.currentDate);
+  const lastMonth = monthsList[monthsList.length - 1] || firstMonth;
+  const prevMonthDate = new Date(firstMonth.getFullYear(), firstMonth.getMonth() - 1, 1);
+  const nextMonthDate = new Date(lastMonth.getFullYear(), lastMonth.getMonth() + 1, 1);
   const userId = canManageWorkspace() ? 'all' : String(state.user?.id || '');
-  const months = state.monthsToShow;
+  const adjacentSingleMonths = [monthKey(prevMonthDate), monthKey(nextMonthDate)];
+  let updatedPadding = false;
 
-  for (const date of targetDates) {
-    const startMonth = monthKey(date);
-    const rangeKey = `${startMonth}:${months}`;
-    const cacheKey = `${rangeKey}:${userId}`;
-    if (!state.memoMonthCache?.has(cacheKey)) {
-      try {
-        const query = new URLSearchParams({
-          startMonth,
-          months: String(months),
-          userId
+  await Promise.all(adjacentSingleMonths.map(async (startMonth) => {
+    const cacheKey = `${startMonth}:1:${userId}`;
+    const existing = state.memoMonthCache?.get(cacheKey);
+    if (!force && existing && (Date.now() - (existing.loadedAt || 0) < 15000)) return;
+    const headers = (!force && existing?.etag) ? { 'If-None-Match': existing.etag } : {};
+    try {
+      const query = new URLSearchParams({ startMonth, months: '1', userId });
+      const data = await request(`/memos?${query.toString()}`, { headers });
+      if (!isCurrentSession(sessionVersion)) return;
+      if (data?.notModified) {
+        if (existing) existing.loadedAt = Date.now();
+        return;
+      }
+      if (Array.isArray(data?.memos)) {
+        const sorted = sortMemosForCalendar(data.memos);
+        state.memoMonthCache.set(cacheKey, {
+          memos: sorted,
+          etag: data.etag || '',
+          loadedAt: Date.now()
         });
-        const data = await request(`/memos?${query.toString()}`);
-        if (Array.isArray(data?.memos)) {
-          state.memoMonthCache.set(cacheKey, {
-            memos: sortMemosForCalendar(data.memos),
-            etag: data.etag || '',
-            loadedAt: Date.now()
-          });
-        }
-      } catch (_) {}
-    }
+        updatedPadding = true;
+      }
+    } catch (_) {}
+  }));
+
+  if (updatedPadding && isCurrentSession(sessionVersion) && state.activeView === 'calendar') {
+    renderMultiMonthCalendar();
+    renderMobileAgenda();
   }
 }
 
@@ -6302,7 +6335,7 @@ async function loadMemos({ force = false, sessionVersion = state.sessionVersion 
     renderedFromCache = true;
     // 15 秒内且非强制刷新，直接复用并触发预加载
     if (Date.now() - (cached.loadedAt || 0) < 15000) {
-      schedulePrefetchAdjacentMonths();
+      schedulePrefetchAdjacentMonths({ immediate: true });
       return true;
     }
   }
@@ -6320,7 +6353,7 @@ async function loadMemos({ force = false, sessionVersion = state.sessionVersion 
 
     if (data.notModified) {
       if (cached) cached.loadedAt = Date.now();
-      schedulePrefetchAdjacentMonths();
+      schedulePrefetchAdjacentMonths({ immediate: true, force });
       return true;
     }
 
@@ -6335,9 +6368,20 @@ async function loadMemos({ force = false, sessionVersion = state.sessionVersion 
         etag: data.etag || '',
         loadedAt: Date.now()
       });
+      if (state.monthsToShow > 1) {
+        const userId = canManageWorkspace() ? 'all' : String(state.user?.id || '');
+        for (const mDate of visibleMonths()) {
+          const mKey = monthKey(mDate);
+          state.memoMonthCache.set(`${mKey}:1:${userId}`, {
+            memos: sorted.filter((m) => String(m.date || '').startsWith(mKey)),
+            etag: '',
+            loadedAt: Date.now()
+          });
+        }
+      }
     }
     refreshMemoViews();
-    schedulePrefetchAdjacentMonths();
+    schedulePrefetchAdjacentMonths({ immediate: true, force });
     return true;
   } catch (error) {
     if (error.name === 'AbortError') return false;
@@ -6435,6 +6479,7 @@ function syncMemosLocally(memos) {
 
   // 同步更新跨月份缓存池，保证所有已加载月份数据保持最新
   if (state.memoMonthCache) {
+    const userId = canManageWorkspace() ? 'all' : String(state.user?.id || '');
     for (const [key, cacheEntry] of state.memoMonthCache.entries()) {
       cacheEntry.memos = upsertMemos(cacheEntry.memos, updates, (memo) => {
         const [startMonth, monthsStr] = key.split(':');
@@ -6443,6 +6488,16 @@ function syncMemosLocally(memos) {
         return isMonthInRange(memoMonth, startMonth, months);
       });
       cacheEntry.etag = '';
+    }
+    const missingAdjacentMonths = new Set();
+    for (const memo of updates) {
+      const mMonth = String(memo?.date || '').slice(0, 7);
+      if (mMonth && !memoInVisibleMonths(memo) && !state.memoMonthCache.has(`${mMonth}:1:${userId}`)) {
+        missingAdjacentMonths.add(mMonth);
+      }
+    }
+    if (missingAdjacentMonths.size) {
+      schedulePrefetchAdjacentMonths({ immediate: true, force: true });
     }
   }
 
@@ -6630,9 +6685,70 @@ function stopRealtimeRefresh() {
   state.realtimeRefreshBusy = false;
 }
 
-function getVisibleMemos() {
+function findKnownMemoById(memoId) {
+  if (memoId == null || memoId === '') return null;
+  const target = String(memoId);
+  const direct = state.memos?.find((m) => String(m.id) === target);
+  if (direct) return direct;
+  const weekly = state.weeklyMemos?.find((m) => String(m.id) === target);
+  if (weekly) return weekly;
+  if (state.memoMonthCache) {
+    for (const entry of state.memoMonthCache.values()) {
+      const hit = entry?.memos?.find((m) => String(m.id) === target);
+      if (hit) return hit;
+    }
+  }
+  return state.reminders?.find((m) => String(m.id) === target) || null;
+}
+
+function patchKnownMemoFields(memoId, patch) {
+  if (memoId == null || !patch) return;
+  const target = String(memoId);
+  const applyTo = (list) => {
+    if (!Array.isArray(list)) return;
+    const hit = list.find((m) => String(m.id) === target);
+    if (hit) Object.assign(hit, patch);
+  };
+  applyTo(state.memos);
+  applyTo(state.weeklyMemos);
+  applyTo(state.reminders);
+  if (state.memoMonthCache) {
+    for (const entry of state.memoMonthCache.values()) {
+      applyTo(entry?.memos);
+    }
+  }
+}
+
+function getGridCandidateMemos() {
+  const byId = new Map();
+  const userId = canManageWorkspace() ? 'all' : String(state.user?.id || '');
+  if (state.memoMonthCache) {
+    const suffix = `:${userId}`;
+    for (const [key, entry] of state.memoMonthCache.entries()) {
+      if (!key.endsWith(suffix) || !Array.isArray(entry?.memos)) continue;
+      for (const memo of entry.memos) {
+        if (memo?.id != null) byId.set(String(memo.id), memo);
+      }
+    }
+  }
+  if (Array.isArray(state.weeklyMemos)) {
+    for (const memo of state.weeklyMemos) {
+      if (memo?.id == null) continue;
+      if (userId !== 'all' && String(memo.ownerId) !== userId) continue;
+      byId.set(String(memo.id), memo);
+    }
+  }
+  if (Array.isArray(state.memos)) {
+    for (const memo of state.memos) {
+      if (memo?.id != null) byId.set(String(memo.id), memo);
+    }
+  }
+  return sortMemosForCalendar(Array.from(byId.values()));
+}
+
+function filterMemosByToolbar(sourceMemos) {
   const searchTerm = ($('searchInput')?.value || '').trim().toLowerCase();
-  return state.memos.filter((memo) => {
+  return sourceMemos.filter((memo) => {
     if (state.selectedUserId !== 'all' && String(memo.ownerId) !== String(state.selectedUserId)) return false;
     if (!searchTerm) return true;
     return [memo.title, memo.contentPreview, memo.ownerName, memo.departmentName]
@@ -6640,14 +6756,29 @@ function getVisibleMemos() {
   });
 }
 
-function getCalendarMemos() {
-  const memos = getVisibleMemos();
+function getVisibleMemos() {
+  return filterMemosByToolbar(state.memos);
+}
+
+function getVisibleGridMemos() {
+  return filterMemosByToolbar(getGridCandidateMemos());
+}
+
+function applyCalendarStatusFilter(memos) {
   if (state.calendarStatusFilter === 'completed') return memos.filter((memo) => memo.completed);
   if (state.calendarStatusFilter === 'pending') return memos.filter((memo) => !memo.completed);
   if (state.calendarStatusFilter === 'submitted') {
     return memos.filter((memo) => !memo.completed && memoDeliveryStatus(memo) === 'submitted');
   }
   return memos;
+}
+
+function getCalendarMemos() {
+  return applyCalendarStatusFilter(getVisibleMemos());
+}
+
+function getCalendarGridMemos() {
+  return applyCalendarStatusFilter(getVisibleGridMemos());
 }
 
 function setCalendarStatusFilter(filter) {
@@ -6764,13 +6895,15 @@ function renderMobileAgenda() {
   const agenda = $('mobileAgenda');
   if (!agenda) return;
   const months = visibleMonths();
-  if (!months.some((month) => monthKey(month) === state.selectedAgendaDate.slice(0, 7))) {
+  const renderedMatchingCell = state.selectedAgendaDate
+    && document.querySelector(`.calendar-day[data-date="${state.selectedAgendaDate}"]`);
+  if (!renderedMatchingCell && !months.some((month) => monthKey(month) === state.selectedAgendaDate.slice(0, 7))) {
     state.selectedAgendaDate = dateKey(new Date(months[0].getFullYear(), months[0].getMonth(), 1));
   }
   const selected = state.selectedAgendaDate;
   const [year, month, day] = selected.split('-').map(Number);
   const label = `${year}年${month}月${day}日`;
-  const items = getCalendarMemos().filter((memo) => memo.date === selected);
+  const items = getCalendarGridMemos().filter((memo) => memo.date === selected);
   agenda.innerHTML = `
     <div class="mobile-agenda-header">
       <div><span class="mobile-agenda-kicker">当天事项</span><strong>${label}</strong><span class="mobile-agenda-count">${items.length} 条</span></div>
@@ -8117,7 +8250,7 @@ function getChineseCalendarDayInfo(dateInput) {
 
 function createMonthCalendar(monthDate, index) {
   const visibleMemos = getVisibleMemos();
-  const calendarMemos = getCalendarMemos();
+  const gridMemos = getCalendarGridMemos();
   const currentMonthKey = monthKey(monthDate);
   const monthMemos = visibleMemos.filter((memo) => memo.date && memo.date.startsWith(currentMonthKey));
   const completed = monthMemos.filter((memo) => memo.completed).length;
@@ -8132,10 +8265,10 @@ function createMonthCalendar(monthDate, index) {
   const searchVal = ($('searchInput')?.value || '').trim();
   const hasAnyFilter = Boolean(selectedMember || state.calendarStatusFilter !== 'all' || searchVal);
 
-  // 预先建立按日期的 Map 索引，将日历每天渲染时的过滤性能由 O(31 * N) 提升至 O(1)
+  // 预先建立按日期的 Map 索引（含前后跨月补位日期），保持 O(1) 查询性能
   const memosByDate = new Map();
-  for (let i = 0; i < calendarMemos.length; i++) {
-    const memo = calendarMemos[i];
+  for (let i = 0; i < gridMemos.length; i++) {
+    const memo = gridMemos[i];
     if (!memo?.date) continue;
     const list = memosByDate.get(memo.date);
     if (list) {
@@ -8145,38 +8278,24 @@ function createMonthCalendar(monthDate, index) {
     }
   }
 
-  const cells = [];
-
-  for (let i = firstDay.getDay(); i > 0; i--) {
-    const day = new Date(monthDate.getFullYear(), monthDate.getMonth(), 1 - i);
-    const otherInfo = getChineseCalendarDayInfo(day);
-    cells.push(`
-      <div class="calendar-day other-month" title="${escapeHtml(otherInfo.tooltip)}">
-        <div class="day-number">
-          <div class="day-number-left">
-            <span class="day-number-text">${day.getDate()}</span>
-            ${otherInfo.badge ? `<span class="cn-holiday-badge ${otherInfo.badge === '休' ? 'is-rest' : 'is-work'}">${otherInfo.badge}</span>` : ''}
-            ${otherInfo.label ? `<span class="cn-day-sub is-${otherInfo.labelType}">${escapeHtml(otherInfo.label)}</span>` : ''}
-          </div>
-        </div>
-      </div>
-    `);
-  }
-
-  for (let i = 1; i <= lastDay.getDate(); i++) {
-    const date = new Date(monthDate.getFullYear(), monthDate.getMonth(), i);
+  const renderDayCell = (date, { isOtherMonth = false, showMonthPrefix = false } = {}) => {
     const key = dateKey(date);
     const cnInfo = getChineseCalendarDayInfo(date);
     const dayMemos = sortCalendarDayMemos(memosByDate.get(key) || []);
     const classes = ['calendar-day'];
+    if (isOtherMonth) classes.push('other-month');
     if (key === today) classes.push('today');
     if (cnInfo.badge === '休') classes.push('is-cn-rest');
     else if (cnInfo.badge === '班') classes.push('is-cn-work');
-    cells.push(`
+    const dayLabel = showMonthPrefix
+      ? `${date.getMonth() + 1}/${date.getDate()}`
+      : String(date.getDate());
+    const dayMemosIdAttr = isOtherMonth ? `data-day-memos="${key}"` : `id="dayMemos-${key}" data-day-memos="${key}"`;
+    return `
       <div class="${classes.join(' ')}" data-date="${key}">
         <div class="day-number">
           <div class="day-number-left" title="${escapeHtml(cnInfo.tooltip)}">
-            <span class="day-number-text" data-date="${key}" role="button" tabindex="0" aria-label="查看${key}的${dayMemos.length}条事项">${i}</span>
+            <span class="day-number-text" data-date="${key}" role="button" tabindex="0" aria-label="查看${key}的${dayMemos.length}条事项">${dayLabel}</span>
             ${key === today ? '<span class="cn-today-badge">今</span>' : ''}
             ${cnInfo.badge ? `<span class="cn-holiday-badge ${cnInfo.badge === '休' ? 'is-rest' : 'is-work'}">${cnInfo.badge}</span>` : ''}
             ${cnInfo.label ? `<span class="cn-day-sub is-${cnInfo.labelType}">${escapeHtml(cnInfo.label)}</span>` : ''}
@@ -8186,7 +8305,7 @@ function createMonthCalendar(monthDate, index) {
             ${dayMemos.length ? `<button class="memo-count" title="查看当天全部事项" aria-label="查看${key}的${dayMemos.length}条事项" type="button">${dayMemos.length}</button>` : ''}
           </div>
         </div>
-        <div class="day-memos" id="dayMemos-${key}">
+        <div class="day-memos" ${dayMemosIdAttr}>
           ${dayMemos.map((memo, memoIndex) => {
             const memoColor = memo.color || colors[memoIndex % colors.length] || colors[0];
             const hasOwner = Boolean(state.selectedUserId === 'all' && memo.ownerName);
@@ -8212,25 +8331,26 @@ function createMonthCalendar(monthDate, index) {
           }).join('')}
         </div>
       </div>
-    `);
+    `;
+  };
+
+  const cells = [];
+
+  for (let i = firstDay.getDay(); i > 0; i--) {
+    const day = new Date(monthDate.getFullYear(), monthDate.getMonth(), 1 - i);
+    cells.push(renderDayCell(day, { isOtherMonth: true, showMonthPrefix: cells.length === 0 }));
+  }
+
+  for (let i = 1; i <= lastDay.getDate(); i++) {
+    const date = new Date(monthDate.getFullYear(), monthDate.getMonth(), i);
+    cells.push(renderDayCell(date, { isOtherMonth: false }));
   }
 
   const targetCellCount = cells.length <= 35 ? 35 : 42;
   while (cells.length < targetCellCount) {
     const next = cells.length - (firstDay.getDay() + lastDay.getDate()) + 1;
     const nextDate = new Date(monthDate.getFullYear(), monthDate.getMonth() + 1, next);
-    const nextInfo = getChineseCalendarDayInfo(nextDate);
-    cells.push(`
-      <div class="calendar-day other-month" title="${escapeHtml(nextInfo.tooltip)}">
-        <div class="day-number">
-          <div class="day-number-left">
-            <span class="day-number-text">${next}</span>
-            ${nextInfo.badge ? `<span class="cn-holiday-badge ${nextInfo.badge === '休' ? 'is-rest' : 'is-work'}">${nextInfo.badge}</span>` : ''}
-            ${nextInfo.label ? `<span class="cn-day-sub is-${nextInfo.labelType}">${escapeHtml(nextInfo.label)}</span>` : ''}
-          </div>
-        </div>
-      </div>
-    `);
+    cells.push(renderDayCell(nextDate, { isOtherMonth: true, showMonthPrefix: next === 1 }));
   }
 
   return `
@@ -8448,7 +8568,7 @@ async function openMemoModal(memoId = null, date = new Date(), draft = {}) {
   const requestVersion = ++state.memoDetailRequestVersion;
   const dateValue = date instanceof Date ? dateKey(date) : String(date);
   const draftTitle = String(draft.title || '').trim();
-  let memo = memoId ? state.memos.find((item) => String(item.id) === String(memoId)) : null;
+  let memo = memoId ? findKnownMemoById(memoId) : null;
   let detailUnavailable = false;
 
   // 若本地缓存中已包含完整内容，则无需再次发起网络请求
@@ -8462,13 +8582,14 @@ async function openMemoModal(memoId = null, date = new Date(), draft = {}) {
       if (requestVersion !== state.memoDetailRequestVersion || String(state.selectedMemoId) !== String(memoId)) return;
       if (data?.memo) {
         memo = data.memo;
-        // 缓存到本地 state.memos，加速下次秒开
+        // 缓存到本地，加速下次秒开，且不把跨月事项污染进当月 state.memos
         const idx = state.memos.findIndex((item) => String(item.id) === String(memoId));
         if (idx !== -1) {
           state.memos[idx] = { ...state.memos[idx], ...data.memo };
-        } else {
+        } else if (memoInVisibleMonths(data.memo)) {
           state.memos.push(data.memo);
         }
+        patchKnownMemoFields(memoId, data.memo);
       } else { throw new Error('服务器未返回完整正文'); }
     } catch (error) {
       if (requestVersion !== state.memoDetailRequestVersion || String(state.selectedMemoId) !== String(memoId)) return;
@@ -9021,7 +9142,7 @@ function hideMemoHoverTooltip() {
 }
 
 async function carryOverSingleMemoToNextDay(memoId, triggerBtn = null) {
-  const memo = state.memos?.find((m) => String(m.id) === String(memoId));
+  const memo = findKnownMemoById(memoId);
   if (!memo) {
     showGlobalToast('未找到该事项信息', 'error');
     return;
@@ -9075,7 +9196,7 @@ async function carryOverSingleMemoToNextDay(memoId, triggerBtn = null) {
 
 async function handleAdminDeliveryReview(memoId, action) {
   if (!canManageWorkspace() || !memoId) return false;
-  const memo = state.memos.find((m) => String(m.id) === String(memoId));
+  const memo = findKnownMemoById(memoId);
   let reviewComment = '';
   if (action === 'return-delivery') {
     const input = window.prompt('请输入退回修改原因或要求（将通知负责人修改后重新提交）：', memo?.reviewComment || '请补充完善实际成果编号/文档后重新提交');
@@ -9172,7 +9293,7 @@ function initMemoHoverTooltip() {
     cancelHide();
     currentTarget = memoItem;
     const memoId = memoItem.dataset.memoId;
-    const memo = state.memos.find((m) => String(m.id) === String(memoId));
+    const memo = findKnownMemoById(memoId);
     if (!memo) return;
 
     tooltip.dataset.memoId = String(memo.id);
@@ -9388,7 +9509,7 @@ function initMemoHoverTooltip() {
     if (completeBtn) {
       e.stopPropagation();
       const memoId = completeBtn.dataset.memoId;
-      const targetMemo = state.memos?.find((m) => String(m.id) === String(memoId));
+      const targetMemo = findKnownMemoById(memoId);
       const wasCompleted = completeBtn.dataset.completed === 'true';
       const nextCompleted = !wasCompleted;
       if (nextCompleted && !canManageWorkspace() && !String(targetMemo?.actualDeliverable || '').trim()) {
@@ -9450,11 +9571,7 @@ function initMemoHoverTooltip() {
           body: JSON.stringify({ action })
         });
         if (res && res.ok) {
-          const targetMemo = state.memos?.find((m) => String(m.id) === String(memoId));
-          if (targetMemo) {
-            targetMemo.isReviewed = res.isReviewed;
-            targetMemo.isLiked = res.isLiked;
-          }
+          patchKnownMemoFields(memoId, { isReviewed: res.isReviewed, isLiked: res.isLiked });
           setMemoReactions(memoId, { isRead: res.isReviewed, isLiked: res.isLiked });
 
           const readBtn = tooltip.querySelector('.mht-btn-react[data-action="toggle-read"]');
@@ -9960,7 +10077,7 @@ async function saveMemo() {
     showMemoDuePickerPopup();
     return;
   }
-  const originalMemo = state.memos.find(m => String(m.id) === String(state.selectedMemoId));
+  const originalMemo = findKnownMemoById(state.selectedMemoId);
   const actualDeliverable = $('memoActualDeliverable')?.value.trim() || '';
   const isRoutine = isRoutineDeliverableChoice(actualDeliverable);
   let isChecked = Boolean($('memoCompleted')?.checked);
@@ -10177,7 +10294,7 @@ async function deleteMemo() {
   const memoId = state.selectedMemoId;
   const draftSession = editorDraftSessions.memo;
   const sessionVersion = state.sessionVersion;
-  const memo = state.memos.find((item) => String(item.id) === String(memoId));
+  const memo = findKnownMemoById(memoId);
   const targetDateKey = memo?.date;
   const dayMemosEl = targetDateKey ? $(`dayMemos-${targetDateKey}`) : null;
   const dayMemosScrollTop = dayMemosEl ? dayMemosEl.scrollTop : 0;
@@ -10231,7 +10348,7 @@ function openDailyDetailModal(date, { allowEmpty = false, preserveFilter = false
   state.dailyDetailDate = targetDate;
   if (!preserveFilter) state.dailyDetailFilter = 'all';
   const key = dateKey(targetDate);
-  const memos = getVisibleMemos().filter((memo) => memo.date === key);
+  const memos = getVisibleGridMemos().filter((memo) => memo.date === key);
 
   // 从日历点击空日期时直接展开详细新建窗；但在每日详情弹窗内左右翻天时保留弹窗
   if (!allowEmpty && memos.length === 0) {
@@ -11621,7 +11738,7 @@ function loadDailyDetailMemos(date) {
   const list = $('dailyDetailList');
   const filterBar = $('dailyDetailFilterBar');
   if (!list) return;
-  const allDayMemos = sortCalendarDayMemos(getVisibleMemos().filter((memo) => memo.date === key));
+  const allDayMemos = sortCalendarDayMemos(getVisibleGridMemos().filter((memo) => memo.date === key));
   const pendingCount = allDayMemos.filter((m) => !m.completed).length;
   const submittedCount = allDayMemos.filter((m) => !m.completed && memoDeliveryStatus(m) === 'submitted').length;
   const doneCount = allDayMemos.filter((m) => m.completed).length;
@@ -13332,7 +13449,7 @@ async function completeAllMemosForMonth(month) {
 }
 
 async function toggleMemoCompletion(memoId) {
-  const memo = state.memos.find((item) => String(item.id) === String(memoId));
+  const memo = findKnownMemoById(memoId);
   if (!memo) return;
   if (!memo.completed && !canManageWorkspace() && !String(memo.actualDeliverable || '').trim()) {
     if ($('dailyDetailModal')?.classList.contains('active')) {
@@ -13461,14 +13578,7 @@ function initEventListeners() {
 
     if (state.selectedMemoId && actualVal) {
       const memoId = state.selectedMemoId;
-      const existing = state.memos.find((m) => String(m.id) === String(memoId));
-      if (existing) {
-        existing.actualDeliverable = actualVal;
-      }
-      const weeklyExisting = state.weeklyMemos.find((m) => String(m.id) === String(memoId));
-      if (weeklyExisting) {
-        weeklyExisting.actualDeliverable = actualVal;
-      }
+      patchKnownMemoFields(memoId, { actualDeliverable: actualVal });
       const isRoutine = isRoutineDeliverableChoice(actualVal);
       const isAdmin = canManageWorkspace();
       const isChecked = Boolean(cb?.checked);
@@ -13886,11 +13996,7 @@ function initEventListeners() {
           body: JSON.stringify({ action })
         });
         if (res && res.ok) {
-          const targetMemo = state.memos?.find((m) => String(m.id) === String(memoId));
-          if (targetMemo) {
-            targetMemo.isReviewed = res.isReviewed;
-            targetMemo.isLiked = res.isLiked;
-          }
+          patchKnownMemoFields(memoId, { isReviewed: res.isReviewed, isLiked: res.isLiked });
           setMemoReactions(memoId, { isRead: res.isReviewed, isLiked: res.isLiked });
           if (state.dailyDetailDate) {
             loadDailyDetailMemos(state.dailyDetailDate);
@@ -14008,7 +14114,7 @@ function initEventListeners() {
         return;
       }
       const key = typeof targetDate === 'string' ? targetDate : dateKey(targetDate);
-      const dayMemos = getCalendarMemos().filter((memo) => memo.date === key);
+      const dayMemos = getCalendarGridMemos().filter((memo) => memo.date === key);
       // 当天尚无备忘录时，直接自动展开“添加详细备忘录”弹窗
       if (dayMemos.length === 0) {
         await openMemoModal(null, targetDate);
