@@ -127,7 +127,7 @@ export function buildWeeklyReport({ weekStart, users, memos, summaries }) {
   const merges = ['A1:P1', 'A2:P2', 'A3:A5', 'B3:B5', 'C3:C5', 'D3:G3', 'H3:H5', 'I3:O3', 'I4:O4', 'P4:P5', 'D4:D5', 'E4:E5', 'F4:F5', 'G4:G5'];
   const rows = [
     row(1, ['全员周工作计划表', ...Array(15).fill('')], 30, Array(16).fill(1)),
-    row(2, [`本周：${days[0]} 至 ${days[6]}  |  下周计划：${days[7]} 至 ${days[13]}（自动汇总下周周计划、日历预排事项及下周目标）`, ...Array(15).fill('')], 26, Array(16).fill(2)),
+    row(2, [`本周：${days[0]} 至 ${days[6]}  |  下周计划：${days[7]} 至 ${days[13]}`, ...Array(15).fill('')], 26, Array(16).fill(2)),
     row(3, ['序号', '项目小组（部门）', '工作任务', '工作分类', '', '', '', '负责人', '进度控制', '', '', '', '', '', '', '下周计划'], 26, Array(16).fill(3)),
     row(4, ['', '', '', '预研', '新设计和测试任务', '团队管理', '沟通协作', '', `${days[0]} 至 ${days[6]}`, '', '', '', '', '', '', `${days[7]} 至 ${days[13]}`], 30, Array(16).fill(3)),
     row(5, ['', '', '', '', '', '', '', '', ...days.slice(0, 7).map(d => (Date.parse(`${d}T00:00:00Z`) - Date.UTC(1899, 11, 30)) / dayMs), ''], 24, [...Array(8).fill(3), ...Array(7).fill(4), 3])
